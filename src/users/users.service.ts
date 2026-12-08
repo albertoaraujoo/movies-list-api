@@ -10,6 +10,7 @@ import { ProfilePrivacy, type User } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { isValidUsername, normalizeUsername } from '../common/utils/username.util';
+import { TMDB_GENRE_ALIASES } from '../movies/genre.utils';
 
 interface FindOrCreateUserDto {
   googleId: string;
@@ -36,6 +37,8 @@ export interface UserProfile {
   listsCount: number;
   followersCount: number;
   followingCount: number;
+  favoriteGenres: string[];
+  featuredMovies: FeaturedMovie[];
 }
 
 export interface PublicUserProfile {
@@ -52,6 +55,15 @@ export interface PublicUserProfile {
   isFollowing?: boolean;
   followsYou?: boolean;
   isMutual?: boolean;
+  favoriteGenres: string[];
+  featuredMovies: FeaturedMovie[];
+}
+
+export interface FeaturedMovie {
+  id: string;
+  title: string;
+  posterPath: string | null;
+  year: number | null;
 }
 
 export interface FollowUserItem {
@@ -220,7 +232,13 @@ export class UsersService {
 
   async updateProfile(
     userId: string,
-    data: { name?: string; username?: string; bio?: string },
+    data: {
+      name?: string;
+      username?: string;
+      bio?: string;
+      favoriteGenres?: string[];
+      featuredMovieIds?: string[];
+    },
   ): Promise<UserProfile> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('Usuário não encontrado');
@@ -231,6 +249,7 @@ export class UsersService {
       username?: string;
       usernameUpdatedAt?: Date;
       bio?: string | null;
+      favoriteGenres?: string[];
     } = {};
 
     if (data.name !== undefined) {
@@ -278,6 +297,19 @@ export class UsersService {
       }
     }
 
+    if (data.favoriteGenres !== undefined) {
+      const genres = [...new Set(data.favoriteGenres.map((genre) => genre.trim()).filter(Boolean))];
+      if (genres.length > 5) {
+        throw new BadRequestException('Escolha no máximo 5 gêneros');
+      }
+      const allowed = new Set(Object.keys(TMDB_GENRE_ALIASES));
+      const invalid = genres.filter((genre) => !allowed.has(genre));
+      if (invalid.length > 0) {
+        throw new BadRequestException('Gênero inválido');
+      }
+      updateData.favoriteGenres = genres;
+    }
+
     if (Object.keys(updateData).length > 0) {
       await this.prisma.user.update({
         where: { id: userId },
@@ -285,7 +317,50 @@ export class UsersService {
       });
     }
 
+    if (data.featuredMovieIds !== undefined) {
+      await this.replaceFeaturedMovies(userId, data.featuredMovieIds);
+    }
+
     return this.getProfile(userId);
+  }
+
+  private async replaceFeaturedMovies(userId: string, movieIds: string[]): Promise<void> {
+    const uniqueIds = [...new Set(movieIds)];
+    if (uniqueIds.length > 4) {
+      throw new BadRequestException('Escolha no máximo 4 filmes em destaque');
+    }
+
+    if (uniqueIds.length > 0) {
+      const owned = await this.prisma.movie.findMany({
+        where: { id: { in: uniqueIds }, userId },
+        select: { id: true },
+      });
+      if (owned.length !== uniqueIds.length) {
+        throw new ForbiddenException('Só é possível destacar filmes da sua biblioteca');
+      }
+    }
+
+    await this.prisma.$transaction([
+      this.prisma.userFeaturedMovie.deleteMany({ where: { userId } }),
+      ...(uniqueIds.length > 0
+        ? [
+            this.prisma.userFeaturedMovie.createMany({
+              data: uniqueIds.map((movieId, position) => ({ userId, movieId, position })),
+            }),
+          ]
+        : []),
+    ]);
+  }
+
+  private async getFeaturedMovies(userId: string): Promise<FeaturedMovie[]> {
+    const rows = await this.prisma.userFeaturedMovie.findMany({
+      where: { userId },
+      orderBy: { position: 'asc' },
+      select: {
+        movie: { select: { id: true, title: true, posterPath: true, year: true } },
+      },
+    });
+    return rows.map((row) => row.movie);
   }
 
   async updatePrivacy(userId: string, privacy: ProfilePrivacy): Promise<User> {
@@ -335,6 +410,7 @@ export class UsersService {
             username: true,
             privacy: true,
             bio: true,
+            favoriteGenres: true,
             usernameUpdatedAt: true,
             nameEditedAt: true,
           },
@@ -354,6 +430,7 @@ export class UsersService {
     if (!user) throw new NotFoundException('Usuário não encontrado');
 
     const usernameStatus = this.getUsernameChangeStatus(user);
+    const featuredMovies = await this.getFeaturedMovies(userId);
 
     return {
       ...user,
@@ -364,6 +441,7 @@ export class UsersService {
       listsCount,
       followersCount,
       followingCount,
+      featuredMovies,
     };
   }
 
@@ -424,6 +502,8 @@ export class UsersService {
       isFollowing,
       followsYou,
       isMutual,
+      favoriteGenres: user.favoriteGenres,
+      featuredMovies: await this.getFeaturedMovies(user.id),
     };
   }
 

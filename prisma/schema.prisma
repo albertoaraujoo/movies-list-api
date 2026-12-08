@@ -36,6 +36,7 @@ model User {
   nameEditedAt      DateTime?
   privacy    ProfilePrivacy @default(public)
   bio        String?
+  favoriteGenres String[] @default([])
   movies     Movie[]
   lists      MovieList[]
   reviews    Review[]
@@ -46,6 +47,7 @@ model User {
   following  UserFollow[]   @relation("Follower")
   notificationsReceived Notification[] @relation("NotificationsReceived")
   notificationsSent     Notification[] @relation("NotificationsSent")
+  featuredMovies        UserFeaturedMovie[]
   createdAt  DateTime       @default(now())
   updatedAt  DateTime       @updatedAt
 
@@ -83,6 +85,7 @@ model Movie {
   drawn            DrawnMovie?
   review           Review?
   listItems        MovieListItem[]
+  featuredBy       UserFeaturedMovie[]
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
 
@@ -105,6 +108,7 @@ model Review {
   updatedAt DateTime  @updatedAt
 
   @@index([userId])
+  @@index([watchedAt])
   @@map("reviews")
 }
 
@@ -205,5 +209,19 @@ model Notification {
 
   @@index([userId, createdAt])
   @@index([userId, readAt])
+  @@index([userId, actorId, type])
   @@map("notifications")
+}
+
+model UserFeaturedMovie {
+  userId   String
+  movieId  String
+  position Int
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  movie    Movie  @relation(fields: [movieId], references: [id], onDelete: Cascade)
+
+  @@id([userId, movieId])
+  @@unique([userId, position])
+  @@index([userId, position])
+  @@map("user_featured_movies")
 }

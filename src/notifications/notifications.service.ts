@@ -25,6 +25,17 @@ export class NotificationsService {
   async createFollowNotification(recipientId: string, actorId: string): Promise<void> {
     if (recipientId === actorId) return;
 
+    const unread = await this.prisma.notification.findFirst({
+      where: {
+        userId: recipientId,
+        actorId,
+        type: NotificationType.user_followed,
+        readAt: null,
+      },
+      select: { id: true },
+    });
+    if (unread) return;
+
     await this.prisma.notification.create({
       data: {
         userId: recipientId,
@@ -102,6 +113,22 @@ export class NotificationsService {
     await this.prisma.notification.updateMany({
       where: { userId, readAt: null },
       data: { readAt: new Date() },
+    });
+  }
+
+  async dismiss(userId: string, notificationId: string): Promise<void> {
+    const notification = await this.prisma.notification.findFirst({
+      where: { id: notificationId, userId },
+      select: { id: true },
+    });
+    if (!notification) throw new NotFoundException('Notificação não encontrada');
+
+    await this.prisma.notification.delete({ where: { id: notificationId } });
+  }
+
+  async dismissRead(userId: string): Promise<void> {
+    await this.prisma.notification.deleteMany({
+      where: { userId, readAt: { not: null } },
     });
   }
 }

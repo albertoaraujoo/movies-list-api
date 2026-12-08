@@ -100,7 +100,7 @@ export class ReviewsService {
       });
     });
 
-    await this.activityService.log(userId, 'movie_watched', {
+    await this.activityService.logMovieWatched(userId, {
       movieId: movie.id,
       movieTitle: movie.title,
       reviewId: review.id,

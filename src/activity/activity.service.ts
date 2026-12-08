@@ -2,6 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { ActivityType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
+const FEED_LIMIT = 30;
+
 @Injectable()
 export class ActivityService {
   constructor(private readonly prisma: PrismaService) {}
@@ -16,33 +18,71 @@ export class ActivityService {
     });
   }
 
+  async logMovieWatched(
+    userId: string,
+    metadata: { movieId: string; movieTitle: string; reviewId?: string },
+  ): Promise<void> {
+    const existing = await this.prisma.activityLog.findFirst({
+      where: {
+        userId,
+        type: ActivityType.movie_watched,
+        metadata: { path: ['movieId'], equals: metadata.movieId },
+      },
+      select: { id: true },
+    });
+    if (existing) return;
+
+    await this.log(userId, ActivityType.movie_watched, metadata);
+  }
+
   async findForUser(
     userId: string,
     scope: 'all' | 'mine' | 'following' = 'all',
-    limit = 50,
+    limit = FEED_LIMIT,
   ) {
-    let userIds: string[] = [userId];
+    const socialIds = await this.getSocialUserIds(userId);
 
-    if (scope === 'following' || scope === 'all') {
-      const following = await this.prisma.userFollow.findMany({
+    if (scope === 'mine') {
+      return { mine: await this.queryByUsers([userId], limit), following: [] };
+    }
+
+    if (scope === 'following') {
+      return {
+        mine: [],
+        following: socialIds.length ? await this.queryByUsers(socialIds, limit) : [],
+      };
+    }
+
+    const [mine, following] = await Promise.all([
+      this.queryByUsers([userId], limit),
+      socialIds.length ? this.queryByUsers(socialIds, limit) : Promise.resolve([]),
+    ]);
+
+    return { mine, following };
+  }
+
+  private async getSocialUserIds(userId: string): Promise<string[]> {
+    const [following, followers] = await Promise.all([
+      this.prisma.userFollow.findMany({
         where: { followerId: userId },
         select: { followingId: true },
-      });
-      const followingIds = following.map((f) => f.followingId);
-      if (scope === 'following') {
-        userIds = followingIds;
-      } else {
-        userIds = [...new Set([userId, ...followingIds])];
-      }
-    } else {
-      userIds = [userId];
-    }
+      }),
+      this.prisma.userFollow.findMany({
+        where: { followingId: userId },
+        select: { followerId: true },
+      }),
+    ]);
 
-    if (userIds.length === 0) {
-      return { mine: [], following: [] };
-    }
+    return [
+      ...new Set([
+        ...following.map((row) => row.followingId),
+        ...followers.map((row) => row.followerId),
+      ]),
+    ];
+  }
 
-    const activities = await this.prisma.activityLog.findMany({
+  private queryByUsers(userIds: string[], limit: number) {
+    return this.prisma.activityLog.findMany({
       where: { userId: { in: userIds } },
       orderBy: { createdAt: 'desc' },
       take: limit,
@@ -52,10 +92,5 @@ export class ActivityService {
         },
       },
     });
-
-    const mine = activities.filter((a) => a.userId === userId);
-    const followingActivities = activities.filter((a) => a.userId !== userId);
-
-    return { mine, following: followingActivities };
   }
 }

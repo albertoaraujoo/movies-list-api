@@ -237,15 +237,29 @@ export class ListsService {
     return { isFavorite: true };
   }
 
-  async addMovieToLists(userId: string, movieId: string, listIds: string[]) {
+  async addMovieToLists(
+    userId: string,
+    movieId: string,
+    listIds: string[],
+  ): Promise<{ added: number; alreadyPresent: number }> {
+    let added = 0;
+    let alreadyPresent = 0;
+
     for (const listId of listIds) {
       try {
         await this.addMovie(userId, listId, movieId);
+        added += 1;
       } catch (err) {
-        if ((err as BadRequestException).message?.includes('já está')) continue;
+        const message = err instanceof Error ? err.message : '';
+        if (message.includes('já está')) {
+          alreadyPresent += 1;
+          continue;
+        }
         throw err;
       }
     }
+
+    return { added, alreadyPresent };
   }
 
   async deduplicate(userId: string, listId: string): Promise<{ removedCount: number }> {
