@@ -7,6 +7,7 @@ describe('ActivityService', () => {
       create: jest.fn(),
       findFirst: jest.fn(),
       findMany: jest.fn(),
+      count: jest.fn(),
     },
     userFollow: {
       findMany: jest.fn(),
@@ -53,6 +54,9 @@ describe('ActivityService', () => {
     prisma.activityLog.findMany.mockImplementation(async ({ where }) => {
       const ids = where.userId.in as string[];
       return ids.map((userId) => ({ id: userId, userId }));
+    });
+    prisma.activityLog.count.mockImplementation(async ({ where }) => {
+      return (where.userId.in as string[]).length;
     });
 
     const result = await service.findForUser('me', 'all');
