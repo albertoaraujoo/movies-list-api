@@ -13,7 +13,12 @@ export class ActivityController {
   getActivity(
     @CurrentUser() user: User,
     @Query('scope') scope?: 'all' | 'mine' | 'following',
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
   ) {
-    return this.activityService.findForUser(user.id, scope ?? 'all');
+    const pageNum = Math.max(1, parseInt(page ?? '1', 10) || 1);
+    const limitNum = Math.min(50, Math.max(1, parseInt(limit ?? '20', 10) || 20));
+    const safeScope = scope === 'mine' || scope === 'following' ? scope : 'all';
+    return this.activityService.findForUser(user.id, safeScope, pageNum, limitNum);
   }
 }

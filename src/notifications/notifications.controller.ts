@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Patch, Query, UseGuards } from '@nestjs/common';
+import { Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Query, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { NotificationsService } from './notifications.service';
@@ -28,8 +28,18 @@ export class NotificationsController {
     return this.notificationsService.markAllAsRead(user.id);
   }
 
+  @Delete('read')
+  dismissRead(@CurrentUser() user: User) {
+    return this.notificationsService.dismissRead(user.id);
+  }
+
   @Patch(':id/read')
-  markAsRead(@CurrentUser() user: User, @Param('id') id: string) {
+  markAsRead(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string) {
     return this.notificationsService.markAsRead(user.id, id);
+  }
+
+  @Delete(':id')
+  dismiss(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string) {
+    return this.notificationsService.dismiss(user.id, id);
   }
 }

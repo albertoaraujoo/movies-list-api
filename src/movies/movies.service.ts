@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Logger,
 } from '@nestjs/common';
@@ -9,6 +10,7 @@ import type { Movie, DrawnMovie, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { TmdbService } from '../tmdb/tmdb.service';
 import { ListsService } from '../lists/lists.service';
+import { ActivityService } from '../activity/activity.service';
 import { CreateMovieDto } from './dto/create-movie.dto';
 import { UpdateMovieDto } from './dto/update-movie.dto';
 import { FilterMoviesDto } from './dto/filter-movies.dto';
@@ -49,6 +51,7 @@ export class MoviesService {
     private readonly prisma: PrismaService,
     private readonly tmdbService: TmdbService,
     private readonly listsService: ListsService,
+    private readonly activityService: ActivityService,
   ) {}
 
   /**
@@ -169,7 +172,10 @@ export class MoviesService {
     // Filme já existe na biblioteca: só adiciona às listas pedidas (não cria duplicata)
     if (existing) {
       if (listIds && listIds.length > 0) {
-        await this.listsService.addMovieToLists(userId, existing.id, listIds);
+        const placement = await this.listsService.addMovieToLists(userId, existing.id, listIds);
+        if (placement.added === 0) {
+          throw new ConflictException('Este filme já está na lista');
+        }
         return this.withProviderLogoUrls(existing);
       }
       throw new BadRequestException(
@@ -198,16 +204,30 @@ export class MoviesService {
     userId: string,
     movies: CreateMovieDto[],
     listIds?: string[],
-  ): Promise<Movie[]> {
-    const created: Movie[] = [];
+  ): Promise<{ added: Movie[]; skipped: Array<{ title: string; reason: string }> }> {
+    const added: Movie[] = [];
+    const skipped: Array<{ title: string; reason: string }> = [];
+
     for (const dto of movies) {
-      const movie = await this.create(userId, {
-        ...dto,
-        listIds: listIds ?? dto.listIds,
-      });
-      created.push(movie);
+      try {
+        const movie = await this.create(userId, {
+          ...dto,
+          listIds: listIds ?? dto.listIds,
+        });
+        added.push(movie);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Não foi possível adicionar';
+        if (err instanceof ConflictException || err instanceof BadRequestException) {
+          if (message.toLowerCase().includes('já')) {
+            skipped.push({ title: dto.title, reason: message });
+            continue;
+          }
+        }
+        throw err;
+      }
     }
-    return created;
+
+    return { added, skipped };
   }
 
   async findAll(userId: string, filters: FilterMoviesDto): Promise<PaginatedMovies> {
@@ -229,7 +249,16 @@ export class MoviesService {
       ...(year && { year }),
       ...(director && { director: { contains: director, mode: 'insensitive' } }),
       ...(genre && {
-        genres: { hasSome: resolveGenreFilterValues(genre) },
+        genres: {
+          hasSome: [
+            ...new Set(
+              genre
+                .split(',')
+                .flatMap((value) => resolveGenreFilterValues(value.trim()))
+                .filter(Boolean),
+            ),
+          ],
+        },
       }),
       ...(search && {
         OR: [
@@ -245,7 +274,13 @@ export class MoviesService {
         where,
         skip,
         take: limit,
-        orderBy: { createdAt: 'desc' },
+        orderBy:
+          watched === true
+            ? [
+                { review: { watchedAt: { sort: 'desc', nulls: 'last' } } },
+                { updatedAt: 'desc' },
+              ]
+            : { createdAt: 'desc' },
         include: { drawn: true, review: true },
       }),
       this.prisma.movie.count({ where }),
@@ -292,8 +327,8 @@ export class MoviesService {
   async update(userId: string, movieId: string, updateMovieDto: UpdateMovieDto): Promise<Movie> {
     await this.findOne(userId, movieId);
 
-    return this.prisma.$transaction(async (tx) => {
-      const updatedMovie = await tx.movie.update({
+    const updatedMovie = await this.prisma.$transaction(async (tx) => {
+      const movie = await tx.movie.update({
         where: { id: movieId },
         data: updateMovieDto,
       });
@@ -301,12 +336,21 @@ export class MoviesService {
       if (updateMovieDto.watched === true) {
         await tx.drawnMovie.deleteMany({ where: { movieId } });
         this.logger.log(
-          `Filme "${updatedMovie.title}" marcado como assistido - removido da lista de sorteados`,
+          `Filme "${movie.title}" marcado como assistido - removido da lista de sorteados`,
         );
       }
 
-      return this.withProviderLogoUrls(updatedMovie);
+      return movie;
     });
+
+    if (updateMovieDto.watched === true) {
+      await this.activityService.logMovieWatched(userId, {
+        movieId: updatedMovie.id,
+        movieTitle: updatedMovie.title,
+      });
+    }
+
+    return this.withProviderLogoUrls(updatedMovie);
   }
 
   async remove(userId: string, movieId: string): Promise<void> {

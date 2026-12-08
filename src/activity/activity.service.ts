@@ -2,6 +2,16 @@ import { Injectable } from '@nestjs/common';
 import { ActivityType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
+const DEFAULT_PAGE_SIZE = 20;
+const MAX_PAGE_SIZE = 50;
+
+export interface ActivityPageMeta {
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
 @Injectable()
 export class ActivityService {
   constructor(private readonly prisma: PrismaService) {}
@@ -16,46 +26,111 @@ export class ActivityService {
     });
   }
 
+  async logMovieWatched(
+    userId: string,
+    metadata: { movieId: string; movieTitle: string; reviewId?: string },
+  ): Promise<void> {
+    const existing = await this.prisma.activityLog.findFirst({
+      where: {
+        userId,
+        type: ActivityType.movie_watched,
+        metadata: { path: ['movieId'], equals: metadata.movieId },
+      },
+      select: { id: true },
+    });
+    if (existing) return;
+
+    await this.log(userId, ActivityType.movie_watched, metadata);
+  }
+
   async findForUser(
     userId: string,
     scope: 'all' | 'mine' | 'following' = 'all',
-    limit = 50,
+    page = 1,
+    limit = DEFAULT_PAGE_SIZE,
   ) {
-    let userIds: string[] = [userId];
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.min(MAX_PAGE_SIZE, Math.max(1, limit));
+    const socialIds = await this.getSocialUserIds(userId);
+    const empty = this.emptyPage(safePage, safeLimit);
 
-    if (scope === 'following' || scope === 'all') {
-      const following = await this.prisma.userFollow.findMany({
+    if (scope === 'mine') {
+      const mine = await this.queryPage([userId], safePage, safeLimit);
+      return { mine: mine.data, following: [], meta: { mine: mine.meta, following: empty.meta } };
+    }
+
+    if (scope === 'following') {
+      const following = socialIds.length
+        ? await this.queryPage(socialIds, safePage, safeLimit)
+        : empty;
+      return { mine: [], following: following.data, meta: { mine: empty.meta, following: following.meta } };
+    }
+
+    const [mine, following] = await Promise.all([
+      this.queryPage([userId], safePage, safeLimit),
+      socialIds.length ? this.queryPage(socialIds, safePage, safeLimit) : Promise.resolve(empty),
+    ]);
+
+    return {
+      mine: mine.data,
+      following: following.data,
+      meta: { mine: mine.meta, following: following.meta },
+    };
+  }
+
+  private emptyPage(page: number, limit: number) {
+    return {
+      data: [] as Awaited<ReturnType<ActivityService['queryPage']>>['data'],
+      meta: { total: 0, page, limit, totalPages: 0 } satisfies ActivityPageMeta,
+    };
+  }
+
+  private async getSocialUserIds(userId: string): Promise<string[]> {
+    const [following, followers] = await Promise.all([
+      this.prisma.userFollow.findMany({
         where: { followerId: userId },
         select: { followingId: true },
-      });
-      const followingIds = following.map((f) => f.followingId);
-      if (scope === 'following') {
-        userIds = followingIds;
-      } else {
-        userIds = [...new Set([userId, ...followingIds])];
-      }
-    } else {
-      userIds = [userId];
-    }
+      }),
+      this.prisma.userFollow.findMany({
+        where: { followingId: userId },
+        select: { followerId: true },
+      }),
+    ]);
 
-    if (userIds.length === 0) {
-      return { mine: [], following: [] };
-    }
+    return [
+      ...new Set([
+        ...following.map((row) => row.followingId),
+        ...followers.map((row) => row.followerId),
+      ]),
+    ];
+  }
 
-    const activities = await this.prisma.activityLog.findMany({
-      where: { userId: { in: userIds } },
-      orderBy: { createdAt: 'desc' },
-      take: limit,
-      include: {
-        user: {
-          select: { id: true, name: true, username: true, image: true },
+  private async queryPage(userIds: string[], page: number, limit: number) {
+    const where = { userId: { in: userIds } };
+    const skip = (page - 1) * limit;
+    const [data, total] = await Promise.all([
+      this.prisma.activityLog.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+        include: {
+          user: {
+            select: { id: true, name: true, username: true, image: true },
+          },
         },
-      },
-    });
+      }),
+      this.prisma.activityLog.count({ where }),
+    ]);
 
-    const mine = activities.filter((a) => a.userId === userId);
-    const followingActivities = activities.filter((a) => a.userId !== userId);
-
-    return { mine, following: followingActivities };
+    return {
+      data,
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      } satisfies ActivityPageMeta,
+    };
   }
 }
